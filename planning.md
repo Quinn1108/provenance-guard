@@ -112,5 +112,53 @@
 
 ---
 ## 7. Architecture
-![Local Image](User Client Submission-2026-06-26-034451.png)
+![Local Image](User Client Submission-2026-06-26-034849.png)
+
+The system processes incoming data through two distinct, decoupled pipelines to ensure consistent classification and subsequent auditing. The Submission Flow sequentially evaluates raw content through a chain of individual NLP metrics before writing a final, temperature-calibrated visibility label to a persistent audit log. Conversely, the Appeal Flow acts as a state-management override, allowing creators to submit mitigation requests that safely update the database record and append justification text to the original log entry without triggering re-classification routines.
+
+## AI Tool Plan
+
+This section outlines how LLM-based AI tools will be leveraged to accelerate development across the three core implementation milestones, including the specific context provided, the generation prompts, and the verification strategies.
+
+---
+
+### Milestone 3 (M3): Submission Endpoint + First Signal
+
+* **Context Provided to AI:** 
+  * The complete **Detection Signals** specification section.
+    * The system architecture/data flow diagram.
+* **Generation Prompt Objective:** 
+  * Generate a foundational Flask application skeleton containing the primary submission endpoint.
+    * Implement the first concrete signal function as detailed in the specification.
+* **Verification Strategy:** 
+  * Isolate the generated signal function and run standalone unit tests using a small, curated set of sample inputs (both expected AI and expected human text) to confirm deterministic behavior before integration into the routing endpoint.
+
+---
+
+### Milestone 4 (M4): Second Signal + Confidence Scoring
+
+* **Context Provided to AI:**
+    * The **Detection Signals** specification section.
+    * The **Uncertainty Representation** specification section.
+    * The updated system architecture diagram.
+* **Generation Prompt Objective:**
+    * Generate the second signal function based on the specification criteria.
+    * Implement the overarching confidence scoring logic that aggregates both signals and factors in uncertainty metrics.
+* **Verification Strategy:**
+    * Execute differential testing using known adversarial datasets. Verify that the final confidence scores vary meaningfully and predictably between clearly AI-generated text and clearly human-authored text.
+
+---
+
+### Milestone 5 (M5): Production Layer
+
+* **Context Provided to AI:**
+    * The **Label Variants** specification section.
+    * The **Appeals Workflow** specification section.
+    * The end-to-end production state diagram.
+* **Generation Prompt Objective:**
+    * Generate the conditional logic for applying distinct label variants based on scoring thresholds.
+    * Implement the `/appeal` REST endpoint and its corresponding state-mutation logic.
+* **Verification Strategy:**
+    * Perform end-to-end functional testing to ensure all three label variants are reachable via extreme scoring inputs, and execute a mock lifecycle test to verify that a valid appeal updates the submission status correctly in the persistence layer.
+
 

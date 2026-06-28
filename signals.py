@@ -113,40 +113,112 @@ def score_perplexity(text: str) -> tuple[float, float, dict]:
 
 
 # ---------------------------------------------------------------------------
-# Signal B: Burstiness (sentence-length variance) – local heuristic
+# Signal B: Stylometric heuristics – 3 sub-metrics combined
 # ---------------------------------------------------------------------------
+#
+# Sub-metrics (all mapped to [0, 1] where 1 = likely AI):
+#   1. Sentence-length std-dev (low variance → uniform → AI)
+#   2. Type-token ratio – TTR (high TTR → diverse vocabulary → human)
+#   3. Punctuation burstiness – std-dev of punctuation marks per sentence
+#      (low variance → mechanically consistent → AI)
+#
+# Combined with equal weights: norm_b = (m1 + m2_inv + m3) / 3
 
-_BURSTINESS_MIDPOINT = 8.0
-_BURSTINESS_STEEPNESS = 0.3
+_SL_MIDPOINT = 8.0      # stdev midpoint for sentence-length logistic
+_SL_STEEPNESS = 0.3
+
+_PB_MIDPOINT = 0.6      # stdev midpoint for punctuation-burstiness logistic
+_PB_STEEPNESS = 5.0
 
 
-def _sentence_lengths(text: str) -> list[int]:
-    sentences = re.split(r"(?<=[.!?])\s+", text.strip())
-    return [len(re.findall(r"\b\w+\b", s)) for s in sentences if s.strip()]
+def _tokenize_words(text: str) -> list[str]:
+    return re.findall(r"\b\w+\b", text.lower())
 
 
-def score_burstiness(text: str) -> tuple[float, float]:
+def _split_sentences(text: str) -> list[str]:
+    return [s for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s.strip()]
+
+
+def _sub_sentence_length_variance(lengths: list[int]) -> float:
     """
-    Signal B: Burstiness (sentence-length standard deviation).
+    Returns a [0, 1] score where 1 = low variance (AI-like).
+    Uses a logistic decay on the sentence-length standard deviation.
+    """
+    if len(lengths) < 2:
+        return 1.0  # single sentence → no variance → treat as AI-like
+    std = statistics.stdev(lengths)
+    score = 1.0 / (1.0 + math.exp(_SL_STEEPNESS * (std - _SL_MIDPOINT)))
+    return max(0.0, min(1.0, score))
+
+
+def _sub_type_token_ratio(words: list[str]) -> float:
+    """
+    Returns a [0, 1] score where 1 = low TTR (AI-like: repetitive vocabulary).
+    TTR = unique_words / total_words; inverted so high diversity → low score.
+    """
+    if not words:
+        return 0.5
+    ttr = len(set(words)) / len(words)
+    # Invert: low TTR (repetitive) → score near 1 (AI), high TTR → near 0 (human)
+    return max(0.0, min(1.0, 1.0 - ttr))
+
+
+def _sub_punctuation_burstiness(sentences: list[str]) -> float:
+    """
+    Returns a [0, 1] score where 1 = low punctuation variance (AI-like).
+    Counts non-alphanumeric, non-space chars per sentence; applies logistic decay.
+    """
+    if len(sentences) < 2:
+        return 1.0
+    punct_counts = [len(re.findall(r"[^\w\s]", s)) for s in sentences]
+    std = statistics.stdev(punct_counts)
+    score = 1.0 / (1.0 + math.exp(_PB_STEEPNESS * (std - _PB_MIDPOINT)))
+    return max(0.0, min(1.0, score))
+
+
+def score_burstiness(text: str) -> tuple[float, float, dict]:
+    """
+    Signal B: Stylometric heuristics (3 sub-metrics → combined score).
 
     Returns
     -------
-    raw_variance : float
-        Standard deviation of sentence lengths (0 → ∞).
+    raw_stdev : float
+        Standard deviation of sentence lengths (0 → ∞). Retained as the
+        primary interpretable raw value for the edge-rule and audit log.
     norm_b : float
-        Normalized score in [0, 1].
-        Score near 1 → low variance → uniform → likely AI.
-        Score near 0 → high variance → bursty → likely human.
+        Combined normalized score in [0, 1].
+        Near 1 → uniform / low-diversity / consistent → likely AI.
+        Near 0 → bursty / rich vocabulary / irregular → likely human.
+    breakdown : dict
+        Individual sub-metric scores for transparency.
     """
-    lengths = _sentence_lengths(text)
+    sentences = _split_sentences(text)
+    words = _tokenize_words(text)
+    lengths = [len(re.findall(r"\b\w+\b", s)) for s in sentences]
 
-    if len(lengths) < 2:
-        return 0.0, 1.0
+    m1 = _sub_sentence_length_variance(lengths)
+    m2 = _sub_type_token_ratio(words)
+    m3 = _sub_punctuation_burstiness(sentences)
 
-    std_dev = statistics.stdev(lengths)
+    # TTR is a weak discriminator in short texts (AI can have rich vocab too),
+    # so it receives less weight than the structural uniformity metrics.
+    norm_b = round((m1 * 0.50) + (m2 * 0.20) + (m3 * 0.30), 4)
 
-    # Logistic decay: high std_dev → near 0 (human), low std_dev → near 1 (AI)
-    norm = 1.0 / (1.0 + math.exp(_BURSTINESS_STEEPNESS * (std_dev - _BURSTINESS_MIDPOINT)))
-    norm = max(0.0, min(1.0, norm))
+    raw_stdev = statistics.stdev(lengths) if len(lengths) >= 2 else 0.0
+    ttr = len(set(words)) / len(words) if words else 0.0
 
-    return std_dev, norm
+    breakdown = {
+        "sentence_length_stdev": round(raw_stdev, 4),
+        "sentence_length_uniformity": round(m1, 4),
+        "type_token_ratio": round(ttr, 4),
+        "ttr_ai_score": round(m2, 4),
+        "punctuation_stdev": round(
+            statistics.stdev([len(re.findall(r"[^\w\s]", s)) for s in sentences])
+            if len(sentences) >= 2
+            else 0.0,
+            4,
+        ),
+        "punctuation_uniformity": round(m3, 4),
+    }
+
+    return raw_stdev, norm_b, breakdown
